@@ -1,0 +1,11 @@
+# runtime data, built packages and backups stay local
+work/
+dist/
+build/
+__pycache__/
+*.pyc
+*.spec
+
+# generated QSS assets (recreated at runtime)
+assets/check.svg
+assets/chevron-down.svg
