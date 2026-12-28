@@ -674,7 +674,11 @@ class DetailPanel(QFrame):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName("panel")
-        self.setFixedWidth(408)
+        # flexible width: the split below gives it ~1/3 of the window and its
+        # content minimum (chips, settings, plan) always wins over that ratio,
+        # so nothing is clipped at higher DPI / font scaling
+        self.setMinimumWidth(360)
+        self.setMaximumWidth(620)
         self.current: dict | None = None
         self.managed: dict | None = None
         self._busy = False
@@ -766,6 +770,7 @@ class DetailPanel(QFrame):
         self.lbl_plan = QLabel("—")
         self.lbl_plan.setObjectName("planBox")
         self.lbl_plan.setMinimumHeight(32)
+        self.lbl_plan.setWordWrap(True)
         self.lbl_plan.setTextInteractionFlags(Qt.TextSelectableByMouse)
         lay.addWidget(self.lbl_plan)
         lay.addStretch(1)
@@ -1153,7 +1158,7 @@ class MainWindow(QMainWindow):
         self.list_lay.addStretch(1)
         self.scroll.setWidget(self.list_host)
         ll.addWidget(self.scroll, 1)
-        split.addWidget(left, 1)
+        split.addWidget(left, 2)
 
         # right: details
         self.detail = DetailPanel()
@@ -1161,7 +1166,7 @@ class MainWindow(QMainWindow):
         self.detail.restore_requested.connect(self.on_restore_requested)
         self.detail.delete_backup_requested.connect(self.on_delete_requested)
         self.detail.settings_changed.connect(self.request_plan)
-        split.addWidget(self.detail)
+        split.addWidget(self.detail, 1)
 
         # bottom: activity
         bottom = QFrame()
