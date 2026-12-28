@@ -173,9 +173,14 @@ them.
 
 Per texture (`optimizer.py`, `_convert_one`):
 1. `texconv` decodes the DDS to a straight-alpha RGBA PNG — no resizing in texconv.
-2. Pillow resizes **each channel independently** (LANCZOS by default; `BOX` =
-   area average). For SNORM normals the PNG mapping is order-preserving, so this
-   equals filtering in signed space.
+2. Pillow resizes **each channel independently**. The filter defaults to
+   **Auto**: LANCZOS for exact power-of-two downscales (2K→1K, 4K→1K, 8K→1K …,
+   the normal case) and BOX (area average) when a texture needs a fractional /
+   non-power-of-two ratio (e.g. 1800×256 → 1024×146). LANCZOS / BICUBIC /
+   BILINEAR / BOX can still be forced from the dashboard or with `--filter`.
+   For SNORM normals the PNG mapping is order-preserving, so this equals
+   filtering in signed space. `verify.py` resolves Auto per texture the same
+   way for its reference image.
 3. `texconv` re-encodes the PNG to DDS in the **original pixel format/fourCC**
    and regenerates the full mip chain (11 mips for 1K), or keeps 1 mip if the
    original had none.
@@ -255,6 +260,14 @@ Other things learned on these packages:
   do not exist in the original package either; they are left untouched and
   reported as a note, not an error.
 - LKPR `BC5S` mip counts and DDS `KB` sizes above assume full mip chains.
+- Some third-party KTX2 packs (SWISS A220-300 Fleet liveries) only align level
+  offsets to 4 bytes instead of the block size (8/16) the KTX2 spec asks for —
+  `swiss-a220-300-fleet` has 180 of its 260 textures like that, and the sim
+  loads them fine. `ktx2.parse_ktx2` accepts 4-byte alignment on read; rebuilt
+  files are written fully aligned. Without this the livery textures were
+  skipped by the optimizer and `verify.py` failed with "unreadable texture".
+  Optimizing that fleet at 1K resizes 120 of 260 textures (853 → 374 MB of
+  texture data, package 981 → ~501 MB).
 
 ## Results (cap 1024, all verified PASS)
 

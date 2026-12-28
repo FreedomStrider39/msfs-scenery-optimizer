@@ -562,6 +562,9 @@ def _filetime(p: Path) -> int:
 
 
 PIL_FILTERS = ("LANCZOS", "BICUBIC", "BILINEAR", "BOX", "HAMMING", "NEAREST")
+AUTO_FILTER = "AUTO"                       # resolved per texture by choose_filter()
+FILTER_CHOICES = (AUTO_FILTER,) + PIL_FILTERS
+CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
 
 def _pil_filter(name: str):
@@ -571,9 +574,37 @@ def _pil_filter(name: str):
     return getattr(resampling, name)
 
 
+def _exact_pot_downscale(src: int, dst: int) -> bool:
+    """True when dst = src / 2^k for an integer k >= 0 (2048->1024, 4096->1024, ...)."""
+    if dst <= 0 or src < dst or src % dst:
+        return False
+    r = src // dst
+    return r >= 1 and (r & (r - 1)) == 0
+
+
+def choose_filter(filter_name: str, src_w: int, src_h: int, dst_w: int, dst_h: int) -> str:
+    """Resolve AUTO to a concrete Pillow filter for one texture resize.
+
+    AUTO picks
+      * LANCZOS - the target is an exact power-of-two downscale (2K->1K,
+        4K->1K, 8K->1K, ...): sharpest result, no aliasing on exact ratios;
+      * BOX     - fractional / non-power-of-two ratios (e.g. 1800x256 -> 1024x146):
+        area average, no ringing on odd ratios.
+    An explicit filter name is returned unchanged.
+    """
+    name = (filter_name or "LANCZOS").upper()
+    if name != AUTO_FILTER:
+        return name
+    if _exact_pot_downscale(src_w, dst_w) and _exact_pot_downscale(src_h, dst_h):
+        return "LANCZOS"
+    return "BOX"
+
+
 def _run(cmd: list[str], what: str) -> None:
+    # CREATE_NO_WINDOW: texconv must never flash a console window (pythonw / .exe)
     proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                          text=True, errors="replace", timeout=600)
+                          text=True, errors="replace", timeout=600,
+                          creationflags=CREATE_NO_WINDOW)
     if proc.returncode != 0:
         raise RuntimeError(f"{what} failed ({proc.returncode}): {proc.stdout.strip()[-600:]}")
 
@@ -633,10 +664,11 @@ def _convert_ktx2(item: Item, args, out_pkg: Path, texconv: Path) -> Item:
 
         # 1. decode to straight-alpha RGBA PNG
         png = _texconv_decode_to_png(texconv, in_dir / "in.dds", dec_dir)
-        # 2. resize channels independently
+        # 2. resize channels independently (AUTO resolves per texture)
+        flt = choose_filter(args.filter, item.info.w, item.info.h, item.new_w, item.new_h)
         with Image.open(png) as im:
             im.load()
-            resized = _resize_straight_alpha(im, (item.new_w, item.new_h), args.filter)
+            resized = _resize_straight_alpha(im, (item.new_w, item.new_h), flt)
         resized_png = enc_dir / "resized.png"
         resized.save(resized_png, compress_level=1)
         # 3. encode to the matching BCn format, regenerating the mip chain
@@ -707,10 +739,11 @@ def _convert_one(item: Item, args, out_pkg: Path, texconv: Path) -> Item:
 
         # 1. decode original DDS to a straight-alpha RGBA PNG (same resolution)
         png = _texconv_decode_to_png(texconv, work_src, dec_dir)
-        # 2. resize every channel independently (straight alpha, no premultiply)
+        # 2. resize every channel independently (straight alpha, no premultiply; AUTO resolves per texture)
+        flt = choose_filter(args.filter, item.info.w, item.info.h, item.new_w, item.new_h)
         with Image.open(png) as im:
             im.load()
-            resized = _resize_straight_alpha(im, (item.new_w, item.new_h), args.filter)
+            resized = _resize_straight_alpha(im, (item.new_w, item.new_h), flt)
         resized_png = enc_dir / "resized.png"
         resized.save(resized_png, compress_level=1)
         # 3. encode back to the original pixel format with a fresh full mip chain
@@ -1034,8 +1067,9 @@ def main(argv: Optional[list[str]] = None) -> int:
     p_opt.add_argument("--overwrite", action="store_true", help="Allow replacing an existing --out folder")
     p_opt.add_argument("--in-place", action="store_true", help="Modify the package in place (needs --backup)")
     p_opt.add_argument("--backup", help="Backup folder or .zip used with --in-place")
-    p_opt.add_argument("--filter", default="LANCZOS", choices=list(PIL_FILTERS),
-                       help="Resampling filter used for the downscale (default LANCZOS; BOX = area average)")
+    p_opt.add_argument("--filter", default=AUTO_FILTER, choices=list(FILTER_CHOICES),
+                       help="Resampling filter used for the downscale. AUTO (default): LANCZOS for exact "
+                            "power-of-two downscales, BOX (area average) for fractional / non-POT ratios")
     p_opt.add_argument("--jobs", type=int, default=max(1, min(4, (os.cpu_count() or 4) // 2)),
                        help="Parallel texconv processes (default: half the CPU cores, max 4)")
     p_opt.add_argument("--texconv", default=str(DEFAULT_TEXCONV), help="Path to texconv.exe")

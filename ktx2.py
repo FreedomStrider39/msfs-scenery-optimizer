@@ -146,8 +146,12 @@ def parse_ktx2(path: Path | str) -> Ktx2Info:
             raise Ktx2Error(f"level {i} size {lens[i]} != expected {exp} (or uncompressed differs)")
         if offs[i] + lens[i] > size:
             raise Ktx2Error(f"level {i} exceeds file size")
-        if offs[i] % info.alignment:
-            raise Ktx2Error(f"level {i} offset {offs[i]} is not aligned to {info.alignment}")
+        # KTX2 asks for block-size alignment (8/16 bytes), but some third-party
+        # packs (e.g. the SWISS A220 livery fleet) only align levels to 4 bytes
+        # and the sim loads them fine: accept 4-byte alignment on read. Rebuilt
+        # files are written fully aligned (see _layout).
+        if offs[i] % info.alignment and offs[i] % min(info.alignment, 4):
+            raise Ktx2Error(f"level {i} offset {offs[i]} is not aligned to {info.alignment} or 4 bytes")
     return info
 
 

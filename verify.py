@@ -40,7 +40,8 @@ from PIL import Image
 import bcn
 import ktx2
 from optimizer import (parse_dds, expected_size, _full_mips, FILETIME_EPOCH_DIFF,
-                       is_aircraft_package, is_cockpit_texture, COCKPIT_CAP, MIN_CAP)
+                       is_aircraft_package, is_cockpit_texture, COCKPIT_CAP, MIN_CAP,
+                       choose_filter, AUTO_FILTER, PIL_FILTERS)
 
 TEXTURE_EXTS = (".dds", ".ktx2")
 
@@ -114,9 +115,11 @@ def main(argv: Optional[list[str]] = None) -> int:
     ap.add_argument("--cockpit-cap", type=int, default=0,
                     help="Aircraft packages: cockpit cap that was requested (0 = protected, up to COCKPIT_CAP)")
     ap.add_argument("--min-psnr", type=float, default=24.0, help="Warn below this PSNR (albedo/detail)")
-    ap.add_argument("--filter", default="LANCZOS",
-                    choices=["LANCZOS", "BICUBIC", "BILINEAR", "BOX", "HAMMING", "NEAREST"],
-                    help="Resampling filter the optimizer used (for the reference image)")
+    ap.add_argument("--filter", default=AUTO_FILTER,
+                    choices=[AUTO_FILTER, *PIL_FILTERS],
+                    help="Resampling filter the optimizer used (for the reference image); AUTO resolves "
+                         "per texture exactly like the optimizer: LANCZOS for exact power-of-two downscales, "
+                         "BOX for fractional ratios")
     ap.add_argument("--full", action="store_true", help="Check hashes of every non-texture file")
     args = ap.parse_args(argv)
 
@@ -241,7 +244,8 @@ def main(argv: Optional[list[str]] = None) -> int:
             continue
         # reference: original top mip resampled to the new size, each channel on
         # its own (straight alpha, exactly like the optimizer's resize step).
-        filt = getattr(getattr(Image, "Resampling", Image), args.filter)
+        flt_name = choose_filter(args.filter, io_.w, io_.h, in_.w, in_.h)
+        filt = getattr(getattr(Image, "Resampling", Image), flt_name)
         nch = min(a.shape[2], b.shape[2])
         ref = np.stack([np.asarray(Image.fromarray(np.ascontiguousarray(a[..., c])).resize(
             (in_.w, in_.h), filt)) for c in range(nch)], axis=-1).astype(np.float32)
@@ -394,7 +398,8 @@ def main(argv: Optional[list[str]] = None) -> int:
             g = sorted(q for q in quality if q[3] in fmts)
             if not g:
                 continue
-            print(f"Quality {label} vs {args.filter}-downscaled original: "
+            flt_label = "AUTO (LANCZOS/BOX)" if args.filter == AUTO_FILTER else args.filter
+            print(f"Quality {label} vs {flt_label}-downscaled original: "
                   f"PSNR min {g[0][0]:.1f} / median {g[len(g) // 2][0]:.1f} dB, "
                   f"corr min {min(p[2] for p in g):.3f}, n={len(g)}")
             print(f"        weakest: {g[0][1]} ({g[0][0]:.1f} dB, corr {g[0][2]:.3f})")

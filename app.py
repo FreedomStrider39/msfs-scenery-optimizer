@@ -59,7 +59,9 @@ SIM_EXES = ("FlightSimulator2024.exe", "FlightSimulator.exe")
 CAPS = [4096, 2048, 1024, 512]
 COCKPIT_CAPS = [2048, 1024, 512]     # aircraft: sizes offered when cockpit textures are included
 COCKPIT_CAP_DEFAULT = 1024           # aircraft: initial choice of the cockpit size combo
-FILTERS = ["LANCZOS", "BICUBIC", "BILINEAR", "BOX"]
+FILTERS = ["AUTO", "LANCZOS", "BICUBIC", "BILINEAR", "BOX"]
+FILTER_LABELS = {"AUTO": "Auto (recommended)", "LANCZOS": "LANCZOS", "BICUBIC": "BICUBIC",
+                 "BILINEAR": "BILINEAR", "BOX": "BOX (area average)"}
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
 
@@ -771,8 +773,14 @@ class DetailPanel(QFrame):
         l2 = QLabel("Resampling filter")
         l2.setObjectName("hint")
         self.combo_filter = QComboBox()
-        self.combo_filter.addItems(FILTERS)
+        for f in FILTERS:
+            self.combo_filter.addItem(FILTER_LABELS[f], f)
         self.combo_filter.setMinimumHeight(32)
+        self.combo_filter.setToolTip(
+            "Resampling filter used when downscaling.\n"
+            "Auto: LANCZOS for exact power-of-two downscales (2K→1K, 4K→1K, 8K→1K …) and BOX "
+            "(area average) when a texture needs a fractional / non-power-of-two ratio.\n"
+            "Pick a filter to force it for every texture of this package.")
         grid.addWidget(l1, 0, 0)
         grid.addWidget(l2, 0, 1)
         grid.addWidget(self.combo_cap, 1, 0)
@@ -963,10 +971,10 @@ class DetailPanel(QFrame):
                     idx = CAPS.index(1024)
             self.combo_cap.setCurrentIndex(idx)
             self.combo_cap.blockSignals(False)
-            if managed and managed.get("filter") in FILTERS:
-                self.combo_filter.blockSignals(True)
-                self.combo_filter.setCurrentText(managed["filter"])
-                self.combo_filter.blockSignals(False)
+            self.combo_filter.blockSignals(True)
+            idx_f = self.combo_filter.findData(managed["filter"]) if managed else 0   # default: AUTO
+            self.combo_filter.setCurrentIndex(idx_f if idx_f >= 0 else 0)
+            self.combo_filter.blockSignals(False)
         self.btn_primary.setText("Optimize package")
         self.lbl_plan.setText("Calculating…")
         self.lbl_plan.setToolTip("")
@@ -1082,7 +1090,7 @@ class DetailPanel(QFrame):
     def _on_primary(self) -> None:
         if self.current:
             self.optimize_requested.emit(self.current["name"], int(self.combo_cap.currentData()),
-                                         self.combo_filter.currentText(), self.chk_verify.isChecked(),
+                                         str(self.combo_filter.currentData()), self.chk_verify.isChecked(),
                                          self.cockpit_cap())
 
     def _on_restore(self) -> None:
