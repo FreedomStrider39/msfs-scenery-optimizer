@@ -119,7 +119,10 @@ protected @ 1K gives 3,080 MB (colour median 42.1 dB, normals 48.5 dB,
 BC7/other 49.5 dB); with the cockpit maps included at 1K it is 2,285 MB (colour
 42.2 dB, normals 48.2 dB, BC7/other 50.9 dB, 543 layout entries + sidecars
 refreshed, 514 non-texture files identical, verify PASS). Both builds are in
-`work/out/`; the installed one is the cockpit-included build.
+`work/out/`. In-sim the A220 kept feeling less smooth than the Fenix and the
+1K build (2.29 GB) showed no VRAM bottleneck (4.3 GB dedicated + 1.3 GB shared
+of 6 GB, GPU ~50 %), so the original 2K textures were restored from backup and
+the build was shelved; the A220 is un-optimized in Community.
 
 PMDG 777-300ER was verified (colour median 40.9 dB, normals 51.8 dB, 260
 non-texture files identical) and installed in Community (backup in
