@@ -378,15 +378,33 @@ def _estimate_size(kind: str, info: DdsInfo, k, nw: int, nh: int) -> int:
     return est if est is not None else 0
 
 
+def effective_cockpit_cap(cockpit_cap: Optional[int]) -> int:
+    """Cockpit/display texture cap for aircraft packages.
+
+    None -> COCKPIT_CAP (2048, the protected default); otherwise the requested
+    size, clamped to the 512 px floor.
+    """
+    if not cockpit_cap:
+        return COCKPIT_CAP
+    return max(int(cockpit_cap), MIN_CAP)
+
+
 def build_inventory(package: Path, cap: Optional[int], scale: Optional[float],
-                    min_size: int, protect: bool = False) -> tuple[list[Item], list[str]]:
+                    min_size: int, protect: bool = False,
+                    cockpit_cap: Optional[int] = None) -> tuple[list[Item], list[str]]:
     """Inventory textures and plan the resize.
 
-    Actions: 'resize' (to cap), 'cockpit' (cockpit/display texture above
-    COCKPIT_CAP -> resized to COCKPIT_CAP, only when protect=True), 'protected'
-    (cockpit/display texture already <= COCKPIT_CAP, untouched), 'keep'
+    protect=True marks aircraft packages: cockpit/display textures are handled
+    separately, using ``cockpit_cap`` (None -> COCKPIT_CAP = 2048, i.e. only
+    maps larger than 2K are reduced; e.g. 1024 also downsizes 2K cockpit maps).
+
+    Actions: 'resize' (to cap), 'cockpit' (cockpit/display texture above the
+    cockpit cap -> resized to it, only when protect=True), 'protected'
+    (cockpit/display texture already <= cockpit cap, untouched), 'keep'
     (already at/below cap), 'unsupported'.
     """
+    ck_cap = effective_cockpit_cap(cockpit_cap)
+    ck_floor = max(min_size, MIN_CAP)
     items: list[Item] = []
     problems: list[str] = []
     for f in discover(package):
@@ -403,17 +421,17 @@ def build_inventory(package: Path, cap: Optional[int], scale: Optional[float],
             items.append(it)
             continue
         if protect and is_cockpit_texture(rel):
-            # cockpit / VC / display texture: cap at COCKPIT_CAP (2K), never lower
-            cw, ch = target_dims(info.w, info.h, COCKPIT_CAP, None, max(min_size, MIN_CAP))
+            # cockpit / VC / display texture: cap at the cockpit cap (default 2K), never below the floor
+            cw, ch = target_dims(info.w, info.h, ck_cap, None, ck_floor)
             if (cw, ch) == (info.w, info.h):
                 it.action = "protected"
                 it.est_size = info.size
-                it.note = f"cockpit/display texture already <= {COCKPIT_CAP} px (kept)"
+                it.note = f"cockpit/display texture already <= {ck_cap} px (kept)"
             else:
                 it.action = "cockpit"
                 it.new_w, it.new_h = cw, ch
                 it.est_size = _estimate_size(kind, info, k, cw, ch)
-                it.note = f"cockpit/display texture capped at {COCKPIT_CAP} px"
+                it.note = f"cockpit/display texture capped at {ck_cap} px"
             items.append(it)
             continue
         nw, nh = target_dims(info.w, info.h, cap, scale, min_size)
@@ -476,7 +494,9 @@ def cmd_inspect(args) -> int:
             print(f"layout.json unreadable: {exc}")
 
     protect = (not args.no_protect) and is_aircraft_package(package)
-    items, problems = build_inventory(package, args.cap, args.scale, args.min_size, protect=protect)
+    ck_cap = effective_cockpit_cap(getattr(args, "cockpit_cap", None))
+    items, problems = build_inventory(package, args.cap, args.scale, args.min_size, protect=protect,
+                                      cockpit_cap=getattr(args, "cockpit_cap", None))
     dds_total = sum(i.info.size for i in items)
     all_files = [p for p in package.rglob("*") if p.is_file()]
     pkg_total = sum(p.stat().st_size for p in all_files)
@@ -509,14 +529,15 @@ def cmd_inspect(args) -> int:
     # plan
     resize = [i for i in items if i.action in ("resize", "cockpit")]
     new_dds = sum((i.est_size if i.action in ("resize", "cockpit") else i.info.size) for i in items)
-    print(f"\nPlan (cap={args.cap}, scale={args.scale}, min={args.min_size}, aircraft protection={'on' if protect else 'off'}):")
+    print(f"\nPlan (cap={args.cap}, scale={args.scale}, min={args.min_size}, aircraft protection={'on' if protect else 'off'}"
+          + (f", cockpit cap={ck_cap}" if protect else "") + "):")
     print(f"  resize : {len(resize)} files")
     print(f"  keep   : {sum(1 for i in items if i.action == 'keep')} files")
     prot = [i for i in items if i.action == "protected"]
     cock = [i for i in items if i.action == "cockpit"]
     if protect:
-        print(f"  cockpit: {len(cock)} cockpit/display textures capped at {COCKPIT_CAP} px, "
-              f"{len(prot)} already <= {COCKPIT_CAP} px (kept untouched)")
+        print(f"  cockpit: {len(cock)} cockpit/display textures capped at {ck_cap} px, "
+              f"{len(prot)} <= {ck_cap} px (kept untouched)")
     unsup = [i for i in items if i.action == "unsupported"]
     if unsup:
         print(f"  unsupported format: {len(unsup)} files")
@@ -858,7 +879,9 @@ def cmd_optimize(args) -> int:
 
     t0 = time.time()
     protect = (not args.no_protect) and is_aircraft_package(package)
-    items, problems = build_inventory(package, args.cap, args.scale, args.min_size, protect=protect)
+    ck_cap = effective_cockpit_cap(getattr(args, "cockpit_cap", None))
+    items, problems = build_inventory(package, args.cap, args.scale, args.min_size, protect=protect,
+                                      cockpit_cap=getattr(args, "cockpit_cap", None))
     resize = [i for i in items if i.action in ("resize", "cockpit")]
     unsupported = [i for i in items if i.action == "unsupported"]
     protected = [i for i in items if i.action == "protected"]
@@ -867,12 +890,12 @@ def cmd_optimize(args) -> int:
     est_total = sum((i.est_size if i.action in ("resize", "cockpit") else i.info.size) for i in items)
     print(f"Package : {package}")
     print(f"Textures: {len(items)}, {human(dds_total)} -> ~{human(est_total)} "
-          f"| resize {len(resize) - len(cockpit)}, cockpit->{COCKPIT_CAP} {len(cockpit)}, "
+          f"| resize {len(resize) - len(cockpit)}, cockpit->{ck_cap} {len(cockpit)}, "
           f"keep {len(items) - len(resize) - len(unsupported) - len(protected)}, "
           f"protected {len(protected)}, unsupported {len(unsupported)}")
     if protect:
-        print(f"  aircraft protection ON: cockpit/display textures capped at {COCKPIT_CAP} px "
-              f"({len(cockpit)} to resize, {len(protected)} already <= {COCKPIT_CAP} px kept untouched)")
+        print(f"  aircraft profile: cockpit/display textures capped at {ck_cap} px "
+              f"({len(cockpit)} to resize, {len(protected)} already <= {ck_cap} px kept untouched)")
     for u in unsupported:
         print(f"  skip (unsupported format): {u.rel}  [{u.note}]")
     for p in problems:
@@ -955,7 +978,7 @@ def cmd_optimize(args) -> int:
         "output": str(out_pkg),
         "created": _dt.datetime.now().isoformat(timespec="seconds"),
         "settings": {"cap": args.cap, "scale": args.scale, "min_size": args.min_size,
-                     "filter": args.filter},
+                     "filter": args.filter, "cockpit_cap": getattr(args, "cockpit_cap", None)},
         "totals": {
             "dds_files": len(items), "resized": len(changed), "kept": len(items) - len(resize) - len(unsupported),
             "unsupported": len(unsupported), "failed": len(failed),
@@ -994,8 +1017,12 @@ def main(argv: Optional[list[str]] = None) -> int:
         p.add_argument("--scale", type=float, default=None, help="Scale factor instead of --cap, e.g. 0.5")
         p.add_argument("--min-size", type=int, default=MIN_CAP,
                        help=f"Never shrink below this many pixels on the longest side (default {MIN_CAP})")
+        p.add_argument("--cockpit-cap", type=int, default=None, metavar="N",
+                       help="Aircraft packages: downscale cockpit/display textures to this size as well "
+                            f"(e.g. 1024; floor {MIN_CAP} px). Default: keep them at up to {COCKPIT_CAP} px / untouched")
         p.add_argument("--no-protect", action="store_true",
-                       help="Aircraft packages: also downscale cockpit/display textures (off by default for aircraft)")
+                       help="Aircraft packages: treat cockpit/display textures like any other texture "
+                            "(downscale them to --cap; same as --cockpit-cap <cap>)")
 
     p_ins = sub.add_parser("inspect", help="Inventory textures, show savings estimate")
     add_common(p_ins)
@@ -1030,6 +1057,14 @@ def main(argv: Optional[list[str]] = None) -> int:
         return 2
     if args.min_size < MIN_CAP:
         args.min_size = MIN_CAP
+    ck = getattr(args, "cockpit_cap", None)
+    if ck is not None and ck < MIN_CAP:
+        print(f"error: --cockpit-cap {ck} is below the {MIN_CAP} px floor (textures are never shrunk below {MIN_CAP} px)",
+              file=sys.stderr)
+        return 2
+    if ck is not None and args.no_protect:
+        print("error: use either --cockpit-cap or --no-protect, not both", file=sys.stderr)
+        return 2
     return args.func(args)
 
 

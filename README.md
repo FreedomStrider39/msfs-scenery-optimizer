@@ -91,18 +91,35 @@ UI tests; `--community <dir>` overrides the Community folder for one run.
   screen, PFD, ND, EICAS, ECAM, MFD, CDU, FMS, HUD, EFB, FAP, IFE, gauge, GPS)
   are capped at **2048 px (2K)** instead of the package cap. Textures already
   ≤ 2K are left pixel-identical, 4K/8K cockpit maps are reduced to 2K.
-  `optimizer.py --no-protect` disables this; `verify.py` allows cockpit textures
-  up to 2K automatically for aircraft packages.
+* **Include cockpit textures (aircraft only):** the dashboard shows a
+  *Cockpit textures* checkbox next to a size combo (2K / 1K / 512 px). Unticked
+  (default) keeps the protection above. Ticked, cockpit/display textures are
+  downscaled too, to the size chosen in the combo — independent of the normal
+  max-size setting — and the plan/confirmation shows how many cockpit maps go
+  to that size. The 512 px floor applies here as well. CLI:
+  `--cockpit-cap 1024` (refuses values below 512); `--no-protect` treats
+  cockpit textures like any other texture (downscales them to `--cap`).
+  `verify.py` takes the matching `--cockpit-cap`. The choice is saved per
+  package in `work/app_state.json`.
 
 ## Aircraft results (cap 1024, cockpit cap 2048)
 
 | Package | Textures | Package before | After | Saved | Resized | Cockpit → 2K |
 |---|---|---|---|---|---|---|
 | PMDG 777-300ER v2.4.147 | 623 (18× 8K, 77× 4K) | 5,725 MB | 3,241 MB | 2.48 GB (−43 %) | 163 | 9 (365 already ≤ 2K kept) |
+| Synaptic A220 v1.0.10, protected | 1,034 (all ≤ 2K) | 4,202 MB | 3,080 MB | 1.12 GB (−27 %) | 351 | 0 (323 kept at ≤ 2K) |
+| Synaptic A220 v1.0.10, cockpit included @ 1K | 1,034 (all ≤ 2K) | 4,202 MB | 2,285 MB | 1.92 GB (−46 %) | 543 | 192 → 1K (131 already ≤ 1K kept) |
 | FSLTL Traffic Base (estimate) | 4,031 | 48.9 GB | ~5.1 GB | ~43.8 GB (−90 %) | 3,256 | 35 kept |
 | Fenix A32X Common (estimate) | 589 | 4.0 GB | ~1.7 GB | ~2.3 GB | 176 | 26 → 2K, 127 kept |
 | JustFlight RJ (estimate) | 451 | 8.6 GB | ~3.1 GB | ~5.5 GB | 398 | 29 → 2K, 22 kept |
 | iniBuilds A340 (estimate) | 2,098 | 3.2 GB | — | nothing to resize at 1K (all ≤ 1K) | 0 | — |
+
+Synaptic A220 was the first aircraft with the *Include cockpit textures* option:
+protected @ 1K gives 3,080 MB (colour median 42.1 dB, normals 48.5 dB,
+BC7/other 49.5 dB); with the cockpit maps included at 1K it is 2,285 MB (colour
+42.2 dB, normals 48.2 dB, BC7/other 50.9 dB, 543 layout entries + sidecars
+refreshed, 514 non-texture files identical, verify PASS). Both builds are in
+`work/out/`; the installed one is the cockpit-included build.
 
 PMDG 777-300ER was verified (colour median 40.9 dB, normals 51.8 dB, 260
 non-texture files identical) and installed in Community (backup in

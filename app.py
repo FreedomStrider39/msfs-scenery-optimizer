@@ -57,6 +57,8 @@ ASSET_DIR = (Path(tempfile.gettempdir()) / "SceneryOptimizer" / "assets") if FRO
 
 SIM_EXES = ("FlightSimulator2024.exe", "FlightSimulator.exe")
 CAPS = [4096, 2048, 1024, 512]
+COCKPIT_CAPS = [2048, 1024, 512]     # aircraft: sizes offered when cockpit textures are included
+COCKPIT_CAP_DEFAULT = 1024           # aircraft: initial choice of the cockpit size combo
 FILTERS = ["LANCZOS", "BICUBIC", "BILINEAR", "BOX"]
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
@@ -172,7 +174,7 @@ def scan_package(d: Path) -> dict:
         res[key] = res.get(key, 0) + 1
     resize = [i for i in items if i.action in ("resize", "cockpit")]
     tex_bytes = sum(i.info.size for i in items)
-    est_after = sum((i.est_size if i.action == "resize" else i.info.size) for i in items)
+    est_after = sum((i.est_size if i.action in ("resize", "cockpit") else i.info.size) for i in items)
     files, pkg_bytes = dir_stats(d)                 # what is installed in Community right now
     orig_bytes = dir_stats(inv_src)[1]              # size of the original package
     ktx2 = sum(1 for i in items if i.kind == "ktx2")
@@ -212,13 +214,16 @@ class ScanWorker(QThread):
 class PlanWorker(QThread):
     planned = Signal(int, dict)
 
-    def __init__(self, token: int, src: Path, cap: int, protect: bool = False, parent=None):
+    def __init__(self, token: int, src: Path, cap: int, protect: bool = False,
+                 cockpit_cap: int = 0, parent=None):
         super().__init__(parent)
         self.token, self.src, self.cap, self.protect = token, src, cap, protect
+        self.cockpit_cap = int(cockpit_cap or 0)   # 0 = cockpit textures not included (protected at 2K)
 
     def run(self) -> None:
         try:
-            items, _ = optimizer.build_inventory(self.src, self.cap, None, optimizer.MIN_CAP, protect=self.protect)
+            items, _ = optimizer.build_inventory(self.src, self.cap, None, optimizer.MIN_CAP, protect=self.protect,
+                                                 cockpit_cap=self.cockpit_cap or None)
             resize = [i for i in items if i.action in ("resize", "cockpit")]
             est = sum((i.est_size if i.action in ("resize", "cockpit") else i.info.size) for i in items)
             res: dict[str, int] = {}
@@ -236,6 +241,8 @@ class PlanWorker(QThread):
                 "protected": sum(1 for i in items if i.action == "protected"),
                 "cockpit": sum(1 for i in items if i.action == "cockpit"),
                 "aircraft": self.protect,
+                "cockpit_cap": optimizer.effective_cockpit_cap(self.cockpit_cap),
+                "cockpit_included": bool(self.cockpit_cap),
             })
         except Exception as exc:  # noqa: BLE001
             self.planned.emit(self.token, {"error": str(exc)})
@@ -253,10 +260,12 @@ class JobWorker(QThread):
     failed = Signal(str)
 
     def __init__(self, action: str, name: str, pkg_path: Path, cap: int = 1024,
-                 filter_name: str = "LANCZOS", do_verify: bool = True, jobs: int = 0, parent=None):
+                 filter_name: str = "LANCZOS", do_verify: bool = True, jobs: int = 0,
+                 cockpit_cap: int = 0, parent=None):
         super().__init__(parent)
         self.action, self.name, self.pkg_path = action, name, pkg_path
         self.cap, self.filter, self.do_verify = cap, filter_name, do_verify
+        self.cockpit_cap = int(cockpit_cap or 0)   # 0 = cockpit textures not included (protected at 2K)
         self.jobs = jobs or max(1, min(8, (os.cpu_count() or 4) // 2))
         self.backup = BACKUP_DIR / name
         self.out_dir = OUT_DIR / f"{name}-cap{cap}"
@@ -289,15 +298,19 @@ class JobWorker(QThread):
         self.stage.emit("Scanning textures")
         self.progress.emit(0, 0)
         protect = optimizer.is_aircraft_package(src)
-        items, problems = optimizer.build_inventory(src, self.cap, None, optimizer.MIN_CAP, protect=protect)
+        ck_arg = (self.cockpit_cap or None) if protect else None
+        ck_cap = optimizer.effective_cockpit_cap(ck_arg)
+        items, problems = optimizer.build_inventory(src, self.cap, None, optimizer.MIN_CAP, protect=protect,
+                                                    cockpit_cap=ck_arg)
         resize = [i for i in items if i.action in ("resize", "cockpit")]
         protected = [i for i in items if i.action == "protected"]
         cockpit = [i for i in items if i.action == "cockpit"]
         for p in problems[:5]:
             self.log("  skipped: " + p)
         if protect:
-            self.log(f"  aircraft protection: cockpit/display textures capped at {optimizer.COCKPIT_CAP} px "
-                     f"({len(cockpit)} to cap, {len(protected)} already <= {optimizer.COCKPIT_CAP} px kept untouched)")
+            state = ("included" if ck_arg else "protected")
+            self.log(f"  aircraft profile ({state}): cockpit/display textures capped at {ck_cap} px "
+                     f"({len(cockpit)} to cap, {len(protected)} already <= {ck_cap} px kept untouched)")
         if not resize:
             self.log("Nothing to resize at this cap — the package is already at or below the limit.")
             return {"action": "optimize", "name": name, "noop": True}
@@ -349,7 +362,7 @@ class JobWorker(QThread):
         if self.do_verify:
             self.stage.emit("Verifying result")
             self.progress.emit(0, 0)
-            ok, text = verify.run_verify(src, out, cap=self.cap, filter=self.filter)
+            ok, text = verify.run_verify(src, out, cap=self.cap, filter=self.filter, cockpit_cap=self.cockpit_cap)
             for line in text.splitlines():
                 if line.startswith(("Textures:", "Quality", "        weakest", "layout.json", "Sidecars",
                                     "Other files", "WARN", "ERROR", "RESULT")):
@@ -383,7 +396,8 @@ class JobWorker(QThread):
         self.log(f"  installed  : {n_new} files, {fmt_bytes(b_new)} (was {fmt_bytes(b_src)})")
         return {"action": "optimize", "name": name, "cap": self.cap, "filter": self.filter,
                 "resized": len(changed), "failed": len(failed), "verified": verified,
-                "orig_bytes": b_src, "new_bytes": b_new, "files": n_new}
+                "orig_bytes": b_src, "new_bytes": b_new, "files": n_new,
+                "cockpit_cap": self.cockpit_cap, "aircraft": protect}
 
     # -------------------------------------------------------------- restore --
     def _restore(self) -> dict:
@@ -666,7 +680,7 @@ class PackageRow(QFrame):
 # --------------------------------------------------------------------------- #
 
 class DetailPanel(QFrame):
-    optimize_requested = Signal(str, int, str, bool)
+    optimize_requested = Signal(str, int, str, bool, int)   # name, cap, filter, verify, cockpit_cap (0 = protected)
     restore_requested = Signal(str)
     delete_backup_requested = Signal(str)
     settings_changed = Signal()
@@ -765,6 +779,25 @@ class DetailPanel(QFrame):
         grid.addWidget(self.combo_filter, 1, 1)
         grid.setColumnStretch(0, 1)
         grid.setColumnStretch(1, 1)
+
+        # aircraft only: include cockpit/display textures at their own size
+        self.chk_cockpit = QCheckBox("Include cockpit textures")
+        self.chk_cockpit.setToolTip(
+            "Aircraft packages: by default cockpit / virtual-cockpit / display textures are protected — kept "
+            f"untouched when already ≤ {optimizer.COCKPIT_CAP} px (larger ones are reduced to {optimizer.COCKPIT_CAP} px).\n"
+            "Tick to downscale them as well, to the size chosen on the right (independent of the max texture size).")
+        self.combo_cockpit = QComboBox()
+        for c in COCKPIT_CAPS:
+            self.combo_cockpit.addItem(cap_label(c), c)
+        self.combo_cockpit.setCurrentIndex(COCKPIT_CAPS.index(COCKPIT_CAP_DEFAULT))
+        self.combo_cockpit.setMinimumHeight(32)
+        self.combo_cockpit.setToolTip(
+            "Maximum size for cockpit/display textures when they are included. "
+            f"Never below {optimizer.MIN_CAP} px; textures already at or below this size stay untouched.")
+        grid.addWidget(self.chk_cockpit, 2, 0)
+        grid.addWidget(self.combo_cockpit, 2, 1)
+        self.chk_cockpit.setVisible(False)
+        self.combo_cockpit.setVisible(False)
         lay.addLayout(grid)
 
         self.lbl_plan = QLabel("—")
@@ -805,7 +838,9 @@ class DetailPanel(QFrame):
 
         self.combo_cap.currentIndexChanged.connect(self._on_settings)
         self.combo_filter.currentIndexChanged.connect(self._on_settings)
+        self.combo_cockpit.currentIndexChanged.connect(self._on_settings)
         self.chk_verify.toggled.connect(self._on_settings)
+        self.chk_cockpit.toggled.connect(self._on_cockpit_toggled)
         self.btn_primary.clicked.connect(self._on_primary)
         self.btn_restore.clicked.connect(self._on_restore)
         self.btn_delete.clicked.connect(self._on_delete)
@@ -816,6 +851,8 @@ class DetailPanel(QFrame):
         has = on and self.current is not None and bool(self.current.get("textures"))
         self.combo_cap.setEnabled(has and not self._busy)
         self.combo_filter.setEnabled(has and not self._busy)
+        self.combo_cockpit.setEnabled(has and not self._busy and self.chk_cockpit.isChecked())
+        self.chk_cockpit.setEnabled(has and not self._busy)
         self.chk_verify.setEnabled(has and not self._busy)
         self.btn_primary.setEnabled(has and not self._busy)
         backup = bool(self.managed and self.managed.get("backup")) and (BACKUP_DIR / (self.current or {}).get("name", "")).exists()
@@ -869,6 +906,8 @@ class DetailPanel(QFrame):
             self.lbl_formats.setText("")
             self._clear_chips()
             self.lbl_plan.setText("—")
+            self.chk_cockpit.setVisible(False)
+            self.combo_cockpit.setVisible(False)
             self._set_enabled(False)
             return
         full_title = d.get("title") or d.get("name", "")
@@ -890,8 +929,29 @@ class DetailPanel(QFrame):
             self._container_text += f"  ·  top 6 of {nres} resolutions"
         if kinds and d.get("inventory_source") == "backup":
             self._container_text += "  ·  original inventory"
-        if kinds and d.get("aircraft"):
-            self._container_text += (f"  ·  aircraft profile: cockpit/display textures max {optimizer.COCKPIT_CAP} px")
+        is_aircraft = bool(d.get("aircraft"))
+        self.chk_cockpit.setVisible(is_aircraft)
+        self.combo_cockpit.setVisible(is_aircraft)
+        if is_aircraft:
+            # restore the cockpit choices of a managed package (re-optimize)
+            ck_managed = (managed or {}).get("cockpit_cap")
+            self.chk_cockpit.blockSignals(True)
+            self.combo_cockpit.blockSignals(True)
+            self.chk_cockpit.setChecked(bool(ck_managed))
+            idx = COCKPIT_CAPS.index(COCKPIT_CAP_DEFAULT)
+            if ck_managed:
+                try:
+                    idx = COCKPIT_CAPS.index(int(ck_managed))
+                except ValueError:
+                    idx = COCKPIT_CAPS.index(COCKPIT_CAP_DEFAULT)
+            self.combo_cockpit.setCurrentIndex(idx)
+            self.chk_cockpit.blockSignals(False)
+            self.combo_cockpit.blockSignals(False)
+        else:
+            self.chk_cockpit.blockSignals(True)
+            self.chk_cockpit.setChecked(False)
+            self.chk_cockpit.blockSignals(False)
+        self._container_text += self._cockpit_suffix()
         self._refresh_formats_line()
         if d.get("textures"):
             idx = CAPS.index(1024)
@@ -912,6 +972,19 @@ class DetailPanel(QFrame):
         self.lbl_plan.setToolTip("")
         self._set_enabled(True)
 
+    def cockpit_cap(self) -> int:
+        """Cockpit cap chosen in the UI; 0 = cockpit textures not included (protected)."""
+        if self.current is None or not self.current.get("aircraft") or not self.chk_cockpit.isChecked():
+            return 0
+        return int(self.combo_cockpit.currentData())
+
+    def _cockpit_suffix(self) -> str:
+        if not (self.current and self.current.get("aircraft") and self.current.get("textures")):
+            return ""
+        if self.chk_cockpit.isChecked():
+            return f"  ·  cockpit textures included at {cap_label(self.cockpit_cap())}"
+        return f"  ·  cockpit textures protected (≤ {cap_label(optimizer.COCKPIT_CAP)} kept)"
+
     def set_plan(self, plan: dict) -> None:
         if plan.get("error"):
             self.lbl_plan.setText("Could not read this package: " + plan["error"])
@@ -919,13 +992,14 @@ class DetailPanel(QFrame):
         resized = plan.get("resized", 0)
         tex = plan.get("textures", 0)
         before, est = plan.get("tex_bytes", 0), plan.get("est_bytes", 0)
+        ck_cap = plan.get("cockpit_cap") or optimizer.COCKPIT_CAP
         if plan.get("error"):
             self.lbl_plan.setText("Unreadable package: " + str(plan["error"])[:80])
         elif resized and before:
             pct = (1 - est / before) * 100
             cock = plan.get("cockpit", 0)
             prot = plan.get("protected", 0)
-            text = (f"<b>{resized:,}</b> resized" + (f"  ·  {cock} cockpit→2K" if cock else "")
+            text = (f"<b>{resized:,}</b> resized" + (f"  ·  {cock} cockpit→{cap_label(ck_cap)}" if cock else "")
                     + (f"  ·  {prot} kept" if prot else "")
                     + f"  ·  {fmt_bytes(before)} → {fmt_bytes(est)}  (−{pct:.0f}%)")
             self.lbl_plan.setText(text)
@@ -933,9 +1007,14 @@ class DetailPanel(QFrame):
                    f"texture data {fmt_bytes(before)} → {fmt_bytes(est)}. Textures are never shrunk below "
                    f"{optimizer.MIN_CAP} px.")
             if plan.get("aircraft"):
-                tip += (f"\nCockpit / virtual-cockpit / display textures are capped at {optimizer.COCKPIT_CAP} px: "
-                        f"{cock} above {optimizer.COCKPIT_CAP} px will be reduced to {optimizer.COCKPIT_CAP} px, "
-                        f"{prot} already at or below stay untouched.")
+                if plan.get("cockpit_included"):
+                    tip += (f"\nCockpit / virtual-cockpit / display textures are included and capped at {ck_cap} px: "
+                            f"{cock} above {ck_cap} px will be reduced to {ck_cap} px, {prot} already at or below "
+                            f"stay untouched.")
+                else:
+                    tip += (f"\nCockpit / virtual-cockpit / display textures are protected: {prot} at or below "
+                            f"{ck_cap} px stay untouched, {cock} larger ones are reduced to {ck_cap} px. "
+                            f"Tick “Include cockpit textures” to downscale them to the size on the right.")
             self.lbl_plan.setToolTip(tip)
         elif plan.get("size_note"):
             self.lbl_plan.setText(plan["size_note"])
@@ -970,7 +1049,9 @@ class DetailPanel(QFrame):
                 self.btn_primary.setText(f"Already at {cap_label(cap)} — nothing to do")
                 self.btn_primary.setEnabled(False)
             else:
-                self.btn_primary.setText(f"Re-optimize at {cap_label(cap)}")
+                ck = self.cockpit_cap()
+                self.btn_primary.setText(f"Re-optimize at {cap_label(cap)}"
+                                         + (f"  ·  cockpit {cap_label(ck)}" if ck else ""))
                 self.btn_primary.setEnabled(not self._busy and bool(self.current.get("textures")))
         else:
             self.btn_primary.setText("Optimize package")
@@ -987,6 +1068,13 @@ class DetailPanel(QFrame):
                               if running else "Close MSFS 2024 before optimizing or restoring.")
         repolish(self.lbl_hint)
 
+    def _on_cockpit_toggled(self, _checked: bool) -> None:
+        self._set_enabled(True)
+        text = self._container_text.split("  ·  aircraft profile")[0].split("  ·  cockpit textures")[0]
+        self._container_text = text + self._cockpit_suffix()
+        self._refresh_formats_line()
+        self._on_settings()
+
     def _on_settings(self) -> None:
         if self.current is not None and not self._busy:
             self.settings_changed.emit()
@@ -994,7 +1082,8 @@ class DetailPanel(QFrame):
     def _on_primary(self) -> None:
         if self.current:
             self.optimize_requested.emit(self.current["name"], int(self.combo_cap.currentData()),
-                                         self.combo_filter.currentText(), self.chk_verify.isChecked())
+                                         self.combo_filter.currentText(), self.chk_verify.isChecked(),
+                                         self.cockpit_cap())
 
     def _on_restore(self) -> None:
         if self.current:
@@ -1344,7 +1433,7 @@ class MainWindow(QMainWindow):
         self.plan_token += 1
         token = self.plan_token
         self.detail.lbl_plan.setText("Calculating…")
-        worker = PlanWorker(token, src, cap, optimizer.is_aircraft_package(src), self)
+        worker = PlanWorker(token, src, cap, optimizer.is_aircraft_package(src), self.detail.cockpit_cap(), self)
         worker.planned.connect(self.on_planned)
         self.plan_worker = worker
         worker.start()
@@ -1370,7 +1459,7 @@ class MainWindow(QMainWindow):
         self.card_back.set(fmt_bytes(bsize), f"{nb} original package(s) stored")
 
     # ------------------------------------------------------------- job start --
-    def on_optimize_requested(self, name: str, cap: int, flt: str, do_verify: bool) -> None:
+    def on_optimize_requested(self, name: str, cap: int, flt: str, do_verify: bool, cockpit_cap: int = 0) -> None:
         d = self.store.get(name)
         if not d or self.current_job is not None:
             return
@@ -1381,21 +1470,32 @@ class MainWindow(QMainWindow):
         backup_exists = (BACKUP_DIR / name).exists()
         src = BACKUP_DIR / name if backup_exists else Path(d["path"])
         protect = optimizer.is_aircraft_package(src)
-        items, _ = optimizer.build_inventory(src, cap, None, optimizer.MIN_CAP, protect=protect)
+        ck_arg = (int(cockpit_cap) or None) if protect else None
+        ck_cap = optimizer.effective_cockpit_cap(ck_arg)
+        items, _ = optimizer.build_inventory(src, cap, None, optimizer.MIN_CAP, protect=protect, cockpit_cap=ck_arg)
         resized = sum(1 for i in items if i.action in ("resize", "cockpit"))
         cockpit = sum(1 for i in items if i.action == "cockpit")
         protected = sum(1 for i in items if i.action == "protected")
         if not resized:
-            QMessageBox.information(self, "Nothing to do", f"All textures are already at or below {cap_label(cap)}.")
+            QMessageBox.information(self, "Nothing to do",
+                                    f"All textures are already at or below {cap_label(cap)}"
+                                    + (f" (cockpit: {cap_label(ck_cap)})" if protect else "") + ".")
             return
         before = sum(i.info.size for i in items)
         after = sum((i.est_size if i.action in ("resize", "cockpit") else i.info.size) for i in items)
         orig_pkg = dir_stats(src)[1]
         est_pkg = orig_pkg - before + after
         act = "Re-optimize" if managed else "Optimize"
-        prot_line = (f"• Cockpit protection: {cockpit} cockpit/display textures capped at {optimizer.COCKPIT_CAP} px, "
-                     f"{protected} already ≤ {optimizer.COCKPIT_CAP} px stay untouched\n" if protect else "")
-        text = (f"{act} <b>{d.get('title') or name}</b> at <b>{cap_label(cap)}</b>?\n\n"
+        prot_line = ""
+        if protect and ck_arg:
+            prot_line = (f"• Cockpit textures included: {cockpit} cockpit/display textures above {cap_label(ck_cap)} "
+                         f"will be reduced to {cap_label(ck_cap)}, {protected} already ≤ {cap_label(ck_cap)} stay untouched\n")
+        elif protect:
+            prot_line = (f"• Cockpit protection: {protected} cockpit/display textures at or below {cap_label(ck_cap)} stay "
+                         f"untouched, {cockpit} larger ones are reduced to {cap_label(ck_cap)}\n")
+        ck_note = "" if not protect else (
+            f"  ·  cockpit → {cap_label(ck_cap)}" if ck_arg else f"  ·  cockpit protected ({cap_label(ck_cap)})")
+        text = (f"{act} <b>{d.get('title') or name}</b> at <b>{cap_label(cap)}</b>{ck_note}?\n\n"
                 f"• {resized:,} of {len(items):,} textures will be resized (never below {optimizer.MIN_CAP} px)\n"
                 + prot_line +
                 f"• Package size: {fmt_bytes(orig_pkg)} → about {fmt_bytes(est_pkg)}\n"
@@ -1411,7 +1511,8 @@ class MainWindow(QMainWindow):
         box.exec()
         if box.clickedButton() is not ok_btn:
             return
-        self.run_job(JobWorker("optimize", name, Path(d["path"]), cap=cap, filter_name=flt, do_verify=do_verify))
+        self.run_job(JobWorker("optimize", name, Path(d["path"]), cap=cap, filter_name=flt, do_verify=do_verify,
+                               cockpit_cap=int(cockpit_cap or 0)))
 
     def on_restore_requested(self, name: str) -> None:
         if self.current_job is not None:
@@ -1495,6 +1596,7 @@ class MainWindow(QMainWindow):
                 "optimized_at": _dt.datetime.now().isoformat(timespec="seconds"),
                 "backup": (BACKUP_DIR / name).exists(), "resized": res.get("resized", 0),
                 "orig_bytes": res.get("orig_bytes"), "new_bytes": res.get("new_bytes"),
+                "cockpit_cap": int(res.get("cockpit_cap") or 0) or None,
             }
             save_state(self.state)
             self.set_status(f"Done  ·  {name} optimized to {cap_label(int(res['cap']))}  ·  "

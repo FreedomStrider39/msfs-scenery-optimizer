@@ -40,7 +40,7 @@ from PIL import Image
 import bcn
 import ktx2
 from optimizer import (parse_dds, expected_size, _full_mips, FILETIME_EPOCH_DIFF,
-                       is_aircraft_package, is_cockpit_texture, COCKPIT_CAP)
+                       is_aircraft_package, is_cockpit_texture, COCKPIT_CAP, MIN_CAP)
 
 TEXTURE_EXTS = (".dds", ".ktx2")
 
@@ -88,13 +88,16 @@ def psnr(a: np.ndarray, b: np.ndarray) -> float:
 
 
 def run_verify(original, optimized, cap: int = 1024, filter: str = "LANCZOS",
-               min_psnr: float = 24.0, full: bool = False) -> tuple[bool, str]:
+               min_psnr: float = 24.0, full: bool = False,
+               cockpit_cap: int = 0) -> tuple[bool, str]:
     """Run the verification in-process. Returns (passed, console_text)."""
     import contextlib
     import io
 
     argv = ["--original", str(original), "--optimized", str(optimized), "--cap", str(cap),
             "--filter", filter, "--min-psnr", str(min_psnr)]
+    if cockpit_cap:
+        argv += ["--cockpit-cap", str(cockpit_cap)]
     if full:
         argv.append("--full")
     buf = io.StringIO()
@@ -108,6 +111,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     ap.add_argument("--original", required=True)
     ap.add_argument("--optimized", required=True)
     ap.add_argument("--cap", type=int, default=0, help="Max dimension that was requested")
+    ap.add_argument("--cockpit-cap", type=int, default=0,
+                    help="Aircraft packages: cockpit cap that was requested (0 = protected, up to COCKPIT_CAP)")
     ap.add_argument("--min-psnr", type=float, default=24.0, help="Warn below this PSNR (albedo/detail)")
     ap.add_argument("--filter", default="LANCZOS",
                     choices=["LANCZOS", "BICUBIC", "BILINEAR", "BOX", "HAMMING", "NEAREST"],
@@ -131,8 +136,10 @@ def main(argv: Optional[list[str]] = None) -> int:
     of, nf = rel_files(orig), rel_files(opt)
     lo = {k.lower(): k for k in of}
     ln = {k.lower(): k for k in nf}
-    # aircraft packages: cockpit/display textures are allowed up to COCKPIT_CAP
+    # aircraft packages: cockpit/display textures are allowed up to COCKPIT_CAP,
+    # or up to --cockpit-cap (max with --cap) when the optimizer downscaled them
     aircraft = is_aircraft_package(orig)
+    ck_cap = max(args.cockpit_cap, MIN_CAP) if (aircraft and args.cockpit_cap) else COCKPIT_CAP
     cockpit_resized = 0
     if set(lo) != set(ln):
         for k in sorted(set(lo) - set(ln)):
@@ -169,7 +176,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         is_cockpit = aircraft and is_cockpit_texture(lo[key])
         if is_cockpit:
             cockpit_resized += 1
-        eff_cap = max(args.cap, COCKPIT_CAP) if (args.cap and is_cockpit) else args.cap
+        eff_cap = max(args.cap, ck_cap) if (args.cap and is_cockpit) else args.cap
         if eff_cap and max(in_.w, in_.h) > eff_cap:
             errors.append(f"{lo[key]}: {in_.w}x{in_.h} exceeds cap {eff_cap}")
         aspect_o, aspect_n = io_.w / io_.h, in_.w / in_.h
@@ -378,7 +385,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     print(f"Opt : {opt}")
     print(f"Files: {len(of)} original, {len(nf)} optimized")
     print(f"Textures: {len(resized)} resized ({n_dds} dds, {n_ktx} ktx2), {unchanged} untouched"
-          + (f"  | aircraft cockpit/display resized: {cockpit_resized} (cap {COCKPIT_CAP} px)" if aircraft else ""))
+          + (f"  | aircraft cockpit/display resized: {cockpit_resized} (cap {ck_cap} px)" if aircraft else ""))
     if quality:
         groups = (("colour/detail (BC1/BC3)", ("BC1_UNORM", "BC3_UNORM", "BC1_UNORM_SRGB", "BC3_UNORM_SRGB")),
                   ("normal maps (BC5_SNORM)", ("BC5_SNORM",)),
