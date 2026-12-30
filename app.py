@@ -19,6 +19,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -139,6 +140,70 @@ def dir_stats(root: Path) -> tuple[int, int]:
             except OSError:
                 pass
     return files, size
+
+
+def is_link(p: Path) -> bool:
+    """True for a symbolic link, directory junction or any other reparse point."""
+    try:
+        st = os.lstat(p)
+    except OSError:
+        return False
+    if stat.S_ISLNK(st.st_mode):
+        return True
+    attrs = getattr(st, "st_file_attributes", 0)
+    return bool(attrs & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400))
+
+
+def remove_path(p: Path) -> None:
+    """Delete a file / directory tree without ever following symlinks or junctions.
+
+    A link itself is removed (os.rmdir for directory links, os.unlink for file
+    links) and its target is left untouched. Read-only files are cleared first.
+    """
+    try:
+        st = os.lstat(p)
+    except FileNotFoundError:
+        return
+    if stat.S_ISLNK(st.st_mode) or (
+            getattr(st, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)):
+        try:
+            os.rmdir(p)          # directory symlink / junction: removes the link only
+        except OSError:
+            os.unlink(p)         # file symlink
+        return
+    if stat.S_ISDIR(st.st_mode):
+        for child in list(os.scandir(p)):
+            remove_path(Path(child.path))
+        os.rmdir(p)
+        return
+    try:
+        os.chmod(p, stat.S_IWRITE | stat.S_IREAD)
+    except OSError:
+        pass
+    os.unlink(p)
+
+
+def package_install_dir(pkg_path: Path) -> Path:
+    """Directory that actually holds the package files.
+
+    Some packages (e.g. FSDT GSX installed by its Addon Manager) are symlinks
+    or junctions in Community pointing to another drive. The link must stay
+    intact, so the files are swapped inside its target instead.
+    """
+    return Path(os.path.realpath(pkg_path)) if is_link(pkg_path) else pkg_path
+
+
+def replace_dir_contents(target: Path, source: Path) -> None:
+    """Make `target` hold exactly the contents of `source` (target kept as a dir)."""
+    target.mkdir(parents=True, exist_ok=True)
+    for child in list(target.iterdir()):
+        remove_path(child)
+    for child in list(source.iterdir()):
+        dst = target / child.name
+        if child.is_dir() and not is_link(child):
+            shutil.copytree(child, dst)
+        else:
+            shutil.copy2(child, dst)
 
 
 def backup_stats() -> tuple[int, int]:
@@ -386,15 +451,18 @@ class JobWorker(QThread):
         else:
             self.log("  backup     : existing original kept")
 
+        # measure the original from the backup: src/self.pkg_path is replaced below
+        n_src, b_src = dir_stats(self.backup)
         self.stage.emit("Installing")
         self.progress.emit(0, 0)
-        shutil.rmtree(self.pkg_path)
-        shutil.copytree(out, self.pkg_path)
-        n_new, b_new = dir_stats(self.pkg_path)
+        target = package_install_dir(self.pkg_path)
+        if target != self.pkg_path:
+            self.log(f"  note       : Community entry is a link → updating its target {target}")
+        replace_dir_contents(target, out)
+        n_new, b_new = dir_stats(target)
         n_out, _ = dir_stats(out)
         if n_new != n_out:
             raise RuntimeError("installed copy is incomplete — restore the original from the backup")
-        n_src, b_src = dir_stats(src)
         self.log(f"  installed  : {n_new} files, {fmt_bytes(b_new)} (was {fmt_bytes(b_src)})")
         return {"action": "optimize", "name": name, "cap": self.cap, "filter": self.filter,
                 "resized": len(changed), "failed": len(failed), "verified": verified,
@@ -409,9 +477,8 @@ class JobWorker(QThread):
             raise RuntimeError("No backup found for this package.")
         self.stage.emit("Restoring original")
         self.progress.emit(0, 0)
-        shutil.rmtree(self.pkg_path)
-        shutil.copytree(self.backup, self.pkg_path)
-        shutil.rmtree(self.backup)
+        replace_dir_contents(package_install_dir(self.pkg_path), self.backup)
+        remove_path(self.backup)
         self.log("Original restored and backup removed.")
         return {"action": "restore", "name": self.name}
 

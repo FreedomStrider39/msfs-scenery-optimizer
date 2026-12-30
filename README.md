@@ -268,6 +268,12 @@ Other things learned on these packages:
   skipped by the optimizer and `verify.py` failed with "unreadable texture".
   Optimizing that fleet at 1K resizes 120 of 260 textures (853 → 374 MB of
   texture data, package 981 → ~501 MB).
+- Symlinked / junctioned Community packages (FSDT GSX: `fsdreamteam-gsx-world-of-jetways`,
+  `fsdreamteam-gsx-pro`, `fsdreamteam-gsx-efb`, `fsdreamteam-hud`,
+  `fsdreamteam-passengers-2024` are links to `D:\Addon Manager\MSFS\...`) are
+  supported since v1.0.3: the backup copies the linked content and installing
+  / restoring swaps the files inside the link target, keeping the link itself
+  intact. Before that, install failed with "Cannot call rmtree on a symbolic link".
 
 ## Results (cap 1024, all verified PASS)
 
