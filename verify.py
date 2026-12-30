@@ -290,6 +290,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         missing_in_orig = {e["path"].replace("\\", "/").lower() for e in eo
                            if not (orig / e["path"]).exists()}
         stale_missing = 0
+        stale_layout = 0
         for a, b in zip(eo, en):
             p = b["path"]
             f = opt / p
@@ -302,7 +303,15 @@ def main(argv: Optional[list[str]] = None) -> int:
                     errors.append(f"layout.json lists missing file: {p}")
                 continue
             if b.get("size") != f.stat().st_size:
-                errors.append(f"layout.json size mismatch for {p}: {b.get('size')} vs {f.stat().st_size}")
+                # some add-ons (FSDT GSX Pro: 5 HTML files) ship a layout.json whose
+                # listed size already differs from the file on disk. An untouched
+                # entry that was wrong in the original stays as it was (warning);
+                # anything else must match the file on disk.
+                fo = orig / p
+                if a == b and fo.exists() and a.get("size") != fo.stat().st_size:
+                    stale_layout += 1
+                else:
+                    errors.append(f"layout.json size mismatch for {p}: {b.get('size')} vs {f.stat().st_size}")
             pl = p.replace("\\", "/").lower()
             is_resized = pl in resized_lower
             is_sidecar = pl in resized_sidecars
@@ -343,6 +352,8 @@ def main(argv: Optional[list[str]] = None) -> int:
             warns.append(f"{len(not_listed)} file(s) on disk are not listed in layout.json (as in the original)")
         if stale_missing:
             warns.append(f"{stale_missing} layout.json entries point to files that are missing in the original package too (left untouched)")
+        if stale_layout:
+            warns.append(f"{stale_layout} layout.json entry size(s) were already stale in the original package (left untouched)")
 
     # ------------------------------------------------------------- sidecars ---
     side_changed = 0

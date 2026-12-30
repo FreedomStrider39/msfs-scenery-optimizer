@@ -283,6 +283,12 @@ Other things learned on these packages:
   supported since v1.0.3: the backup copies the linked content and installing
   / restoring swaps the files inside the link target, keeping the link itself
   intact. Before that, install failed with "Cannot call rmtree on a symbolic link".
+- Some add-ons ship a `layout.json` whose listed size for a file already differs
+  from the file on disk (FSDT GSX Pro: 5 HTML files under
+  `html_ui/InGamePanels/FSDT_GSX_Panel/`, e.g. `menu_buttons.html` listed as 646
+  bytes but 2,174 bytes on disk). `verify.py` now reports an untouched stale
+  entry as a warning ("already stale in the original package") instead of an
+  error; any entry the optimizer modifies must still match the file on disk.
 
 ## Results (cap 1024, all verified PASS)
 
