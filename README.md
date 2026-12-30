@@ -74,6 +74,15 @@ verify toggle), the live plan and actions:
   original and swaps the result into Community (refuses while MSFS is running).
 * **Restore original** – puts the backup back and removes it.
 * **Delete backup** – keeps the optimized package, frees the backup space.
+  Greyed out when there is no backup for the selected package.
+* **Delete all backups** (in the Backups card) – removes every stored backup in
+  one go after a confirmation showing how much disk space it frees; greyed out
+  when no backups exist.
+* **Filters** (above the package list) – filter by type (Scenery, Aircraft,
+  Liveries, Add-ons) and by status (Optimized / Not optimized); the counter
+  shows "shown of total".
+* **Include cockpit textures** – aircraft only, see below.
+* **Resampling filter** – Auto (recommended), LANCZOS, BICUBIC, BILINEAR, BOX.
 
 Every job runs in a worker thread with progress in the ACTIVITY panel; the
 original is never touched before the build has passed verification.

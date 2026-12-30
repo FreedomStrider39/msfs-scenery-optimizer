@@ -27,7 +27,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-APP_VERSION = "1.0.3"
+APP_VERSION = "1.0.4"
 GITHUB_REPO = "FreedomStrider39/msfs-scenery-optimizer"
 ASSET_NAME = "SceneryOptimizer.exe"
 RELEASES_PAGE = f"https://github.com/{GITHUB_REPO}/releases"

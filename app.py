@@ -87,6 +87,26 @@ def cap_label(cap: int) -> str:
     return f"{cap // 1024}K" if cap >= 1024 else f"{cap}px"
 
 
+PKG_KINDS = ("scenery", "aircraft", "livery", "addon")
+KIND_LABELS = {"scenery": "Scenery", "aircraft": "Aircraft", "livery": "Liveries",
+               "addon": "Add-ons (other)"}
+STATUS_FILTERS = (("all", "All statuses"), ("optimized", "Optimized"), ("original", "Not optimized"))
+
+
+def package_kind(d: dict) -> str:
+    """Coarse category used by the package list filter."""
+    ct = str(d.get("content_type") or "").strip().lower()
+    if ct == "scenery":
+        return "scenery"
+    if ct == "aircraft":
+        return "aircraft"
+    if ct == "livery":
+        return "livery"
+    if d.get("aircraft"):
+        return "aircraft"
+    return "addon"
+
+
 def find_default_community() -> Path | None:
     base = Path(os.environ.get("LOCALAPPDATA", "")) / "Packages" / "Microsoft.Limitless_8wekyb3d8bbwe" / "LocalCache"
     cfg = base / "UserCfg.opt"
@@ -347,6 +367,8 @@ class JobWorker(QThread):
                 res = self._optimize()
             elif self.action == "restore":
                 res = self._restore()
+            elif self.action == "delete_all_backups":
+                res = self._delete_all_backups()
             else:
                 res = self._delete_backup()
             self.done.emit(res)
@@ -488,9 +510,31 @@ class JobWorker(QThread):
             raise RuntimeError("No backup found for this package.")
         self.stage.emit("Deleting backup")
         self.progress.emit(0, 0)
-        shutil.rmtree(self.backup)
+        remove_path(self.backup)
         self.log("Backup deleted. The optimized package stays installed; it can no longer be restored.")
         return {"action": "delete_backup", "name": self.name}
+
+    # ---------------------------------------------------- delete all backups --
+    def _delete_all_backups(self) -> dict:
+        dirs = [p for p in sorted(BACKUP_DIR.iterdir()) if p.is_dir()] if BACKUP_DIR.exists() else []
+        if not dirs:
+            return {"action": "delete_all_backups", "names": [], "bytes": 0}
+        self.stage.emit("Deleting all backups")
+        self.progress.emit(0, len(dirs))
+        names: list[str] = []
+        freed = 0
+        for i, p in enumerate(dirs, 1):
+            try:
+                freed += dir_stats(p)[1]
+            except OSError:
+                pass
+            remove_path(p)
+            names.append(p.name)
+            self.progress.emit(i, len(dirs))
+            self.log(f"  deleted backup: {p.name}")
+        self.log(f"All backups deleted: {len(names)} package(s), {fmt_bytes(freed)} freed. "
+                 f"Optimized packages stay installed but can no longer be restored.")
+        return {"action": "delete_all_backups", "names": names, "bytes": freed}
 
 
 # --------------------------------------------------------------------------- #
@@ -569,6 +613,12 @@ QPushButton#primary:pressed { background-color: #3A78E8; border-color: #3A78E8; 
 QPushButton#primary:disabled { background-color: #22314F; border-color: #22314F; color: #7081A0; }
 QPushButton#danger { color: #F0A3A3; }
 QPushButton#danger:hover { background-color: #2A1A1E; border-color: #5A2E33; }
+QPushButton#danger:disabled { color: #566074; background-color: #151A23; border-color: #1E2532; }
+QPushButton#linkDanger { background-color: transparent; border: 1px solid transparent; color: #F0A3A3;
+                          padding: 2px 0px; font-size: 8.5pt; text-align: left; }
+QPushButton#linkDanger:hover { color: #FFC9C9; background-color: transparent; border-color: transparent; }
+QPushButton#linkDanger:pressed { color: #E08B8B; background-color: transparent; }
+QPushButton#linkDanger:disabled { color: #3E4656; background-color: transparent; border-color: transparent; }
 QPushButton#ghost { background-color: transparent; border: 1px solid transparent; color: #8B95A8; padding: 6px 10px; }
 QPushButton#ghost:hover { color: #DCE3EF; background-color: #1B2230; border-color: #2A3345; }
 QPlainTextEdit#log { background-color: #0F131B; border: 1px solid #1D2432; border-radius: 8px; color: #A9B4C8;
@@ -661,6 +711,7 @@ class StatCard(QFrame):
         self.v.setObjectName("statValue")
         self.s = QLabel("")
         self.s.setObjectName("statSub")
+        self.lay = lay
         lay.addWidget(self.t)
         lay.addWidget(self.v)
         lay.addWidget(self.s)
@@ -930,9 +981,13 @@ class DetailPanel(QFrame):
         self.chk_cockpit.setEnabled(has and not self._busy)
         self.chk_verify.setEnabled(has and not self._busy)
         self.btn_primary.setEnabled(has and not self._busy)
-        backup = bool(self.managed and self.managed.get("backup")) and (BACKUP_DIR / (self.current or {}).get("name", "")).exists()
+        # the backup folder on disk is the single source of truth: with no backup
+        # there is nothing to restore or delete, so both buttons are greyed out
+        backup = (BACKUP_DIR / (self.current or {}).get("name", "")).is_dir()
         self.btn_restore.setEnabled(has and not self._busy and backup)
         self.btn_delete.setEnabled(has and not self._busy and backup)
+        self.btn_restore.setToolTip("" if backup else "No backup stored for this package")
+        self.btn_delete.setToolTip("" if backup else "No backup to delete")
 
     def _clear_chips(self) -> None:
         while self.chips.count():
@@ -1103,13 +1158,13 @@ class DetailPanel(QFrame):
         text = self._container_text
         if self.current and self.current.get("textures"):
             name = self.current["name"]
-            backup = bool(self.managed and self.managed.get("backup")) and (BACKUP_DIR / name).exists()
+            backup = (BACKUP_DIR / name).is_dir()
             if self.managed:
                 if backup:
                     text += f"  ·  backup {fmt_bytes(dir_stats(BACKUP_DIR / name)[1])}"
                 else:
                     text += "  ·  backup deleted, cannot restore"
-            elif (BACKUP_DIR / name).exists():
+            elif backup:
                 text += "  ·  existing backup found"
         elided = self.lbl_formats.fontMetrics().elidedText(text, Qt.ElideRight, 352)
         self.lbl_formats.setText(elided)
@@ -1289,6 +1344,14 @@ class MainWindow(QMainWindow):
         self.card_back = StatCard("Backups")
         for c in (self.card_pkgs, self.card_tex, self.card_save, self.card_back):
             cards.addWidget(c, 1)
+        self.btn_delete_all = QPushButton("Delete all backups")
+        self.btn_delete_all.setObjectName("linkDanger")
+        self.btn_delete_all.setCursor(Qt.PointingHandCursor)
+        self.btn_delete_all.setToolTip("Delete every stored backup. Optimized packages stay installed but can no "
+                                       "longer be restored to their originals.")
+        self.btn_delete_all.clicked.connect(self.on_delete_all_requested)
+        self.btn_delete_all.setEnabled(False)
+        self.card_back.lay.addWidget(self.btn_delete_all, 0, Qt.AlignLeft)
         cl.addLayout(cards)
 
         # main split
@@ -1312,6 +1375,24 @@ class MainWindow(QMainWindow):
         head.addStretch(1)
         head.addWidget(self.lbl_count)
         ll.addLayout(head)
+        # filters: package type + optimization status
+        frow = QHBoxLayout()
+        frow.setContentsMargins(4, 0, 4, 0)
+        frow.setSpacing(8)
+        self.combo_type = QComboBox()
+        self.combo_type.addItem("All types", "all")
+        for k in PKG_KINDS:
+            self.combo_type.addItem(KIND_LABELS[k], k)
+        self.combo_type.setToolTip("Show only one kind of package: scenery, aircraft, liveries or other add-ons.")
+        self.combo_status = QComboBox()
+        for key, label in STATUS_FILTERS:
+            self.combo_status.addItem(label, key)
+        self.combo_status.setToolTip("Show all packages, only the optimized ones, or only those not optimized yet.")
+        self.combo_type.currentIndexChanged.connect(self.apply_filter)
+        self.combo_status.currentIndexChanged.connect(self.apply_filter)
+        frow.addWidget(self.combo_type, 1)
+        frow.addWidget(self.combo_status, 1)
+        ll.addLayout(frow)
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
@@ -1448,7 +1529,7 @@ class MainWindow(QMainWindow):
         idx = [o["name"] for o in ordered].index(name)
         self.list_lay.insertWidget(idx, row)
         self.rows[name] = row
-        self.lbl_count.setText(f"{len(self.store)} found")
+        self.apply_filter()
         self.refresh_stats()
 
     def on_scan_done(self) -> None:
@@ -1458,15 +1539,69 @@ class MainWindow(QMainWindow):
         # refresh rows with managed state
         for name, row in self.rows.items():
             row.update_data(self.store[name], self.state["packages"].get(name) if self.store[name].get("textures") else None)
+        self.apply_filter()
         self.refresh_stats()
         self.set_status(f"Ready  ·  {len(self.store)} packages", busy=False)
         self.log.appendPlainText(f"Scan complete: {len(self.store)} packages, "
                                  f"{len(self.state['packages'])} optimized.")
-        if self.store:
+        vis = self._visible_names()
+        if vis:
             # default selection: first optimized package, else first package
-            choice = next((n for n in self.rows if n in self.state["packages"]), next(iter(self.rows)))
+            choice = next((n for n in vis if n in self.state["packages"]), vis[0])
             self.select(choice)
         self.scan_finished.emit()
+        QTimer.singleShot(0, self.refresh_stats)   # worker may still be finishing → re-enable backup actions
+
+    # ------------------------------------------------------------- filtering --
+    def _row_visible(self, name: str) -> bool:
+        d = self.store.get(name)
+        if not d:
+            return False
+        tf = self.combo_type.currentData()
+        if tf and tf != "all" and package_kind(d) != tf:
+            return False
+        sf = self.combo_status.currentData()
+        if sf and sf != "all":
+            opt = name in self.state["packages"] and bool(d.get("textures"))
+            if sf == "optimized" and not opt:
+                return False
+            if sf == "original" and opt:
+                return False
+        return True
+
+    def _visible_names(self) -> list[str]:
+        return sorted((n for n in self.store if self._row_visible(n)),
+                      key=lambda n: -self.store[n].get("pkg_bytes", 0))
+
+    def apply_filter(self, *_args) -> None:
+        if not hasattr(self, "combo_type") or not hasattr(self, "rows"):
+            return
+        shown = 0
+        for name, row in self.rows.items():
+            vis = self._row_visible(name)
+            row.setVisible(vis)
+            if vis:
+                shown += 1
+        total = len(self.rows)
+        active = (self.combo_type.currentData() != "all" or self.combo_status.currentData() != "all")
+        if total == 0:
+            self.lbl_count.setText("")
+        elif active or shown != total:
+            self.lbl_count.setText(f"{shown} of {total}")
+        else:
+            self.lbl_count.setText(f"{total} found")
+        # keep the selection on a visible row
+        if self.current_job is None and self.rows:
+            if self.selected and self._row_visible(self.selected):
+                return
+            vis = self._visible_names()
+            if vis:
+                self.select(vis[0])
+            else:
+                self.selected = None
+                for row in self.rows.values():
+                    row.set_selected(False)
+                self.detail.show_package(None, None)
 
     def adopt_backups(self) -> None:
         """Register backups that exist on disk but are not yet tracked in state."""
@@ -1519,6 +1654,9 @@ class MainWindow(QMainWindow):
         self.detail.set_plan(plan)
 
     # ----------------------------------------------------------------- stats --
+    def _scan_busy(self) -> bool:
+        return self.scan_worker is not None and self.scan_worker.isRunning()
+
     def refresh_stats(self) -> None:
         pk = list(self.store.values())
         n = len(pk)
@@ -1532,6 +1670,7 @@ class MainWindow(QMainWindow):
         self.card_save.set(fmt_bytes(potential), "if all originals are optimized at 1024")
         nb, bsize = backup_stats()
         self.card_back.set(fmt_bytes(bsize), f"{nb} original package(s) stored")
+        self.btn_delete_all.setEnabled(nb > 0 and self.current_job is None and not self._scan_busy())
 
     # ------------------------------------------------------------- job start --
     def on_optimize_requested(self, name: str, cap: int, flt: str, do_verify: bool, cockpit_cap: int = 0) -> None:
@@ -1614,12 +1753,37 @@ class MainWindow(QMainWindow):
             return
         self.run_job(JobWorker("delete_backup", name, Path(self.store[name]["path"])))
 
+    def on_delete_all_requested(self) -> None:
+        if self.current_job is not None or self._scan_busy():
+            return
+        dirs = [p for p in sorted(BACKUP_DIR.iterdir()) if p.is_dir()] if BACKUP_DIR.exists() else []
+        if not dirs:
+            self.refresh_stats()
+            return
+        total = sum(dir_stats(p)[1] for p in dirs)
+        box = QMessageBox(self)
+        box.setWindowTitle("Delete all backups")
+        box.setIcon(QMessageBox.Warning)
+        box.setTextFormat(Qt.RichText)
+        box.setText(f"Delete all <b>{len(dirs)}</b> stored backup(s)?<br><br>"
+                    f"This frees <b>{fmt_bytes(total)}</b> of disk space.<br>"
+                    "Optimized packages stay installed, but they can no longer be restored to their originals.")
+        ok_btn = box.addButton("Delete all backups", QMessageBox.DestructiveRole)
+        box.addButton("Cancel", QMessageBox.RejectRole)
+        box.exec()
+        if box.clickedButton() is not ok_btn:
+            return
+        self.run_job(JobWorker("delete_all_backups", "", BACKUP_DIR))
+
     def run_job(self, worker: JobWorker) -> None:
         self.current_job = worker
         self.detail.set_busy(True)
         self.scroll.setEnabled(False)
         self.btn_change.setEnabled(False)
         self.btn_refresh.setEnabled(False)
+        self.btn_delete_all.setEnabled(False)
+        self.combo_type.setEnabled(False)
+        self.combo_status.setEnabled(False)
         self.log.appendPlainText("")
         worker.logline.connect(self.append_log)
         worker.progress.connect(self.on_progress)
@@ -1661,6 +1825,8 @@ class MainWindow(QMainWindow):
         self.scroll.setEnabled(True)
         self.btn_change.setEnabled(True)
         self.btn_refresh.setEnabled(True)
+        self.combo_type.setEnabled(True)
+        self.combo_status.setEnabled(True)
 
     def on_job_done(self, res: dict) -> None:
         self._finish_job()
@@ -1685,6 +1851,12 @@ class MainWindow(QMainWindow):
                 self.state["packages"][name]["backup"] = False
                 save_state(self.state)
             self.set_status(f"Backup deleted  ·  {name} stays optimized", ok=True)
+        elif act == "delete_all_backups":
+            for n, entry in self.state["packages"].items():
+                if entry.get("backup"):
+                    entry["backup"] = False
+            save_state(self.state)
+            self.set_status(f"All backups deleted  ·  {fmt_bytes(res.get('bytes', 0))} freed", ok=True)
         elif act == "optimize" and res.get("noop"):
             self.set_status("Nothing to do", ok=True)
         # refresh this package's info and stats
@@ -1693,11 +1865,13 @@ class MainWindow(QMainWindow):
             if d.exists():
                 self._refresh_one(d)
         self.refresh_stats()
+        self.apply_filter()
         if self.selected and self.current_job is None:
             self.select(self.selected)
 
     def on_job_failed(self, msg: str) -> None:
         self._finish_job()
+        self.refresh_stats()
         self.append_log("ERROR: " + msg)
         self.set_status("Failed  ·  " + msg.split(".")[0], warn=True)
         if self.selected and self.current_job is None:
@@ -1721,6 +1895,7 @@ class MainWindow(QMainWindow):
         if row is not None:
             row.update_data(d, self.state["packages"].get(name) if d.get("textures") else None)
         self.refresh_stats()
+        self.apply_filter()
 
     # ---------------------------------------------------------------- misc --
     def change_folder(self) -> None:
